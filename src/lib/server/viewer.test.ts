@@ -102,6 +102,7 @@ describe("getViewer", () => {
     vi.mocked(getAnonymousViewer).mockResolvedValue({
       userId: "anon-user-1",
       sessionToken: "token-1",
+      newSessionExpiresAt: undefined,
     });
 
     const viewer = await getViewer();

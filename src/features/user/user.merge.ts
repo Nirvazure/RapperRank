@@ -11,10 +11,11 @@ export async function mergeAnonymousIntoAuthenticated(
   return prisma.$transaction(async (tx) => {
     // Claim the guest inside the transaction. A second callback waiting on the
     // same user finds no row after the first merge commits.
+    // Prisma stores expiresAt as a UTC timestamp without a zone. Align the clock before comparing.
     const [guest] = await tx.$queryRaw<{ id: string }[]>`
       SELECT u.id FROM "rapperank"."User" u
       JOIN "rapperank"."Session" s ON s."userId" = u.id
-      WHERE s.token = ${anonymousSessionToken} AND s."expiresAt" >= ${new Date()}
+      WHERE s.token = ${anonymousSessionToken} AND s."expiresAt" >= (CURRENT_TIMESTAMP(3) AT TIME ZONE 'UTC')
         AND u.kind = 'ANONYMOUS' AND u.id <> ${authenticatedUserId}
       FOR UPDATE OF u
     `;

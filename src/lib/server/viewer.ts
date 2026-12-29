@@ -16,6 +16,7 @@ export type Viewer = {
   avatarUrl?: string;
   isAuthenticated: boolean;
   sessionToken?: string;
+  newSessionExpiresAt?: Date;
 };
 
 export type PageViewer = {
@@ -113,5 +114,6 @@ export async function getViewer(): Promise<Viewer> {
     displayName: "",
     isAuthenticated: false,
     sessionToken: anonymous.sessionToken,
+    newSessionExpiresAt: anonymous.newSessionExpiresAt,
   };
 }

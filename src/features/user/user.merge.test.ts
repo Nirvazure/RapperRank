@@ -27,7 +27,9 @@ describe("mergeAnonymousIntoAuthenticated", () => {
     expect(transaction).not.toHaveBeenCalled();
     tx.$queryRaw.mockResolvedValueOnce([]);
     await mergeAnonymousIntoAuthenticated("auth", "token");
-    expect(tx.$queryRaw.mock.calls[0][0].join("")).toContain("FOR UPDATE OF u");
+    const claim = tx.$queryRaw.mock.calls[0][0].join("");
+    expect(claim).toContain("FOR UPDATE OF u");
+    expect(claim).toContain(`s."expiresAt" >= (CURRENT_TIMESTAMP(3) AT TIME ZONE 'UTC')`);
     expect(tx.user.delete).not.toHaveBeenCalled();
   });
 

@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import { useState } from "react";
 import { LogOut, User } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
@@ -15,8 +15,8 @@ const localMockViewerEnabled =
 
 export function UserMenu({ user }: { user: ViewerPresentation }) {
   const pathname = usePathname();
-  const router = useRouter();
   const [loggingOut, setLoggingOut] = useState(false);
+  const [logoutError, setLogoutError] = useState(false);
   const profileActive = pathname === "/favorites";
 
   if (!user.isAuthenticated) {
@@ -34,13 +34,16 @@ export function UserMenu({ user }: { user: ViewerPresentation }) {
 
   async function handleLogout() {
     setLoggingOut(true);
+    setLogoutError(false);
     try {
       const response = await fetch("/api/auth/logout", { method: "POST" });
       if (!response.ok) {
         throw new Error("logout failed");
       }
-      router.refresh();
-      router.push("/");
+      // Drop the signed-in router cache, including the private taste card.
+      window.location.replace("/");
+    } catch {
+      setLogoutError(true);
     } finally {
       setLoggingOut(false);
     }
@@ -114,7 +117,7 @@ export function UserMenu({ user }: { user: ViewerPresentation }) {
               }}
             >
               <LogOut className="size-3.5" />
-              {loggingOut ? "退出中…" : "退出登录"}
+              {loggingOut ? "退出中…" : logoutError ? "退出失败，点此重试" : "退出登录"}
             </DropdownMenu.Item>
           )}
         </DropdownMenu.Content>

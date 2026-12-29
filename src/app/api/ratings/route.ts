@@ -1,6 +1,7 @@
 import { ratingSubmissionSchema } from "@/features/ratings/rating.schema";
 import { isLocalMockViewerUserId, submitLocalMockRating } from "@/features/dev/local-mock.server";
 import { getViewer } from "@/lib/server/viewer";
+import { SESSION_COOKIE_NAME } from "@/lib/server/session-cookie";
 import { badRequest, ok } from "@/lib/server/response";
 import { submitRapperRating } from "@/features/ratings/rating.server";
 import { revalidateRapperPublicCache } from "@/features/rappers/rapper.cache";
@@ -39,5 +40,13 @@ export async function POST(request: Request) {
 
   revalidateRapperPublicCache();
 
-  return ok(aggregate);
+  const response = ok(aggregate);
+  // A first vote can arrive without the middleware cookie, or with an expired session.
+  if (!viewer.isAuthenticated && viewer.sessionToken && viewer.newSessionExpiresAt) {
+    response.cookies.set(SESSION_COOKIE_NAME, viewer.sessionToken, {
+      httpOnly: true, path: "/", sameSite: "lax",
+      secure: process.env.NODE_ENV === "production", expires: viewer.newSessionExpiresAt,
+    });
+  }
+  return response;
 }
