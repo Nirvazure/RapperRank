@@ -1,97 +1,76 @@
-import { describe, expect, it, vi, beforeEach } from "vitest";
-import { UserKind } from "@prisma/client";
-
-const { prismaMock } = vi.hoisted(() => ({
-  prismaMock: {
-    session: {
-      findUnique: vi.fn(),
-    },
-    favorite: {
-      findMany: vi.fn(),
-      upsert: vi.fn(),
-      deleteMany: vi.fn(),
-    },
-    rating: {
-      findMany: vi.fn(),
-      findUnique: vi.fn(),
-      update: vi.fn(),
-      deleteMany: vi.fn(),
-    },
-    $transaction: vi.fn(),
-    user: {
-      delete: vi.fn(),
-    },
-    sessionDeleteMany: vi.fn(),
-  },
-}));
-
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
-    session: prismaMock.session,
-    favorite: prismaMock.favorite,
-    rating: prismaMock.rating,
-    $transaction: prismaMock.$transaction,
-    user: prismaMock.user,
-  },
-}));
-
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mergeAnonymousIntoAuthenticated } from "@/features/user/user.merge";
+
+const { tx, transaction } = vi.hoisted(() => {
+  const tx = {
+    $queryRaw: vi.fn(),
+    $executeRaw: vi.fn(),
+    favorite: { findMany: vi.fn(), createMany: vi.fn() },
+    rating: { findMany: vi.fn(), deleteMany: vi.fn(), aggregate: vi.fn() },
+    rapper: { update: vi.fn() },
+    user: { delete: vi.fn() },
+  };
+  return { tx, transaction: vi.fn((run) => run(tx)) };
+});
+vi.mock("@/lib/prisma", () => ({ prisma: { $transaction: transaction } }));
 
 describe("mergeAnonymousIntoAuthenticated", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    tx.$queryRaw.mockResolvedValue([{ id: "guest" }]);
+    tx.favorite.findMany.mockResolvedValue([]);
+    tx.rating.findMany.mockResolvedValue([]);
   });
 
-  it("skips when anonymous session is missing", async () => {
-    prismaMock.session.findUnique.mockResolvedValue(null);
-
-    await mergeAnonymousIntoAuthenticated("auth-user-1", null);
-
-    expect(prismaMock.$transaction).not.toHaveBeenCalled();
+  it("skips missing tokens and ignores an expired or already claimed guest", async () => {
+    await mergeAnonymousIntoAuthenticated("auth", null);
+    expect(transaction).not.toHaveBeenCalled();
+    tx.$queryRaw.mockResolvedValueOnce([]);
+    await mergeAnonymousIntoAuthenticated("auth", "token");
+    const claim = tx.$queryRaw.mock.calls[0][0].join("");
+    expect(claim).toContain("FOR UPDATE OF u");
+    expect(claim).toContain(`s."expiresAt" >= (CURRENT_TIMESTAMP(3) AT TIME ZONE 'UTC')`);
+    expect(tx.user.delete).not.toHaveBeenCalled();
   });
 
-  it("migrates favorites and keeps authenticated rating on conflict", async () => {
-    prismaMock.session.findUnique.mockResolvedValue({
-      userId: "anon-1",
-      expiresAt: new Date(Date.now() + 60_000),
-      user: { kind: UserKind.ANONYMOUS },
+  it("keeps account ratings, transfers other votes and recomputes only duplicate artists", async () => {
+    const favorite = { rapperId: "a", createdAt: new Date() };
+    tx.favorite.findMany.mockResolvedValue([favorite]);
+    tx.rating.findMany.mockResolvedValueOnce([{ rapperId: "b" }, { rapperId: "a" }])
+      .mockResolvedValueOnce([{ rapperId: "a" }]);
+    tx.rating.aggregate.mockResolvedValue({
+      _avg: { flow: 4, lyrics: 4, voice: 4, technique: 4, melody: 4, stage: 4, ph: 0, fondness: null },
+      _count: { _all: 1, fondness: 0 },
     });
 
-    prismaMock.$transaction.mockImplementation(async (callback: (tx: typeof prismaMock) => Promise<void>) => {
-      await callback({
-        favorite: prismaMock.favorite,
-        rating: prismaMock.rating,
-        session: { deleteMany: vi.fn() },
-        user: prismaMock.user,
-      } as never);
+    expect(await mergeAnonymousIntoAuthenticated("auth", "token")).toBe(true);
+    expect(tx.favorite.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      orderBy: { rapperId: "asc" },
+    }));
+    expect(tx.favorite.createMany).toHaveBeenCalledWith({
+      data: [{ ...favorite, userId: "auth" }], skipDuplicates: true,
     });
-
-    prismaMock.favorite.findMany.mockResolvedValue([{ rapperId: "rapper-1" }]);
-    prismaMock.rating.findMany.mockResolvedValue([
-      { id: "rating-1", rapperId: "rapper-1", userId: "anon-1" },
-      { id: "rating-2", rapperId: "rapper-2", userId: "anon-1" },
-    ]);
-    prismaMock.rating.findUnique
-      .mockResolvedValueOnce({ id: "existing-rating" })
-      .mockResolvedValueOnce(null);
-
-    await mergeAnonymousIntoAuthenticated("auth-user-1", "session-token");
-
-    expect(prismaMock.favorite.upsert).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: {
-          userId_rapperId: {
-            userId: "auth-user-1",
-            rapperId: "rapper-1",
-          },
-        },
-      }),
-    );
-    expect(prismaMock.rating.update).toHaveBeenCalledTimes(1);
-    expect(prismaMock.rating.update).toHaveBeenCalledWith({
-      where: { id: "rating-2" },
-      data: { userId: "auth-user-1" },
+    expect(tx.$queryRaw.mock.calls[1][0].join("")).toContain("ORDER BY id FOR NO KEY UPDATE");
+    expect(tx.$queryRaw.mock.invocationCallOrder[1]).toBeLessThan(tx.rating.findMany.mock.invocationCallOrder[1]);
+    expect(tx.rating.deleteMany).toHaveBeenCalledWith({
+      where: { userId: "guest", rapperId: { in: ["a"] } },
     });
-    expect(prismaMock.user.delete).toHaveBeenCalledWith({ where: { id: "anon-1" } });
+    expect(tx.$executeRaw).toHaveBeenCalledWith(expect.any(Array), "auth", "guest");
+    expect(tx.rating.deleteMany).toHaveBeenCalledBefore(tx.rating.aggregate);
+    expect(tx.rapper.update).toHaveBeenCalledTimes(1);
+    expect(tx.rapper.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: "a" },
+      data: expect.objectContaining({ ratingCount: 1, overallScore: 4, fondnessCount: 0 }),
+    }));
+    expect(tx.user.delete).toHaveBeenCalledWith({ where: { id: "guest" } });
+  });
+
+  it("does not recalculate or delete non-conflicting votes", async () => {
+    tx.rating.findMany.mockResolvedValueOnce([{ rapperId: "b" }]);
+    expect(await mergeAnonymousIntoAuthenticated("auth", "token")).toBe(false);
+    expect(tx.rating.deleteMany).not.toHaveBeenCalled();
+    expect(tx.rating.aggregate).not.toHaveBeenCalled();
+    expect(tx.$executeRaw).toHaveBeenCalledOnce();
+    expect(tx.user.delete).toHaveBeenCalledOnce();
   });
 });

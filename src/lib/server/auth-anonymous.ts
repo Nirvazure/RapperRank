@@ -48,5 +48,6 @@ export async function getAnonymousViewer() {
   return {
     userId: session.userId,
     sessionToken: session.sessionToken,
+    newSessionExpiresAt: session.isNew ? session.expiresAt : undefined,
   };
 }

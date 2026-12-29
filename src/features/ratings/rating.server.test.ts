@@ -1,74 +1,64 @@
-import { describe, expect, it, vi } from "vitest";
-import type { RatingDimension } from "@/features/ratings/rating.types";
-import { buildFondnessAggregate, upsertRapperRating } from "@/features/ratings/rating.server";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { submitRapperRating } from "@/features/ratings/rating.server";
 
-const sampleRatings: RatingDimension = {
-  flow: 5,
-  lyrics: 4,
-  voice: 4,
-  technique: 5,
-  melody: 3,
-  stage: 4,
-  ph: -1,
-};
+const { tx, transaction } = vi.hoisted(() => {
+  const tx = {
+    $queryRaw: vi.fn(),
+    rating: { upsert: vi.fn(), aggregate: vi.fn() },
+    rapper: { update: vi.fn() },
+  };
+  return { tx, transaction: vi.fn((run) => run(tx)) };
+});
+vi.mock("@/lib/prisma", () => ({ prisma: { $transaction: transaction } }));
 
-describe("rating server", () => {
-  it("creates a new rating when the user has not rated the rapper", async () => {
-    const deps = {
-      findRating: vi.fn(async () => null),
-      createRating: vi.fn(async () => undefined),
-      updateRating: vi.fn(async () => undefined),
-      listRatingsForRapper: vi.fn(async () => [
-        { ...sampleRatings, userId: "user-1", rapperId: "rapper-1", fondness: 5 },
-      ]),
-      updateRapperAggregate: vi.fn(async () => undefined),
-    };
+const ratings = { flow: 5, lyrics: 4, voice: 4, technique: 5, melody: 3, stage: 4, ph: -1 };
+const input = { userId: "user-1", rapperId: "rapper-1", ratings, fondness: 5 };
 
-    await upsertRapperRating(deps, {
-      userId: "user-1",
-      rapperId: "rapper-1",
-      ratings: sampleRatings,
-      fondness: 5,
+describe("submitRapperRating", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    tx.rating.aggregate.mockResolvedValue({
+      _avg: { ...ratings, fondness: 4.25 }, _count: { _all: 3, fondness: 2 },
     });
-
-    expect(deps.createRating).toHaveBeenCalledTimes(1);
-    expect(deps.updateRating).not.toHaveBeenCalled();
-    expect(deps.updateRapperAggregate).toHaveBeenCalledTimes(1);
   });
 
-  it("updates the existing rating when the user re-rates the rapper", async () => {
-    const deps = {
-      findRating: vi.fn(async () => ({ id: "rating-1" })),
-      createRating: vi.fn(async () => undefined),
-      updateRating: vi.fn(async () => undefined),
-      listRatingsForRapper: vi.fn(async () => [
-        { ...sampleRatings, userId: "user-1", rapperId: "rapper-1", fondness: null },
-      ]),
-      updateRapperAggregate: vi.fn(async () => undefined),
-    };
-
-    await upsertRapperRating(deps, {
-      userId: "user-1",
-      rapperId: "rapper-1",
-      ratings: sampleRatings,
-      fondness: null,
+  it("locks before upserting and persists the database averages in the same transaction", async () => {
+    const result = await submitRapperRating(input);
+    expect(transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: "ReadCommitted" });
+    expect(tx.$queryRaw.mock.calls[0][0].join("")).toContain("FOR KEY SHARE");
+    expect(tx.$queryRaw.mock.calls[1][0].join("")).toContain("ORDER BY id FOR NO KEY UPDATE");
+    expect(tx.$queryRaw.mock.invocationCallOrder[1]).toBeLessThan(tx.rating.upsert.mock.invocationCallOrder[0]);
+    expect(tx.rating.upsert).toHaveBeenCalledWith({
+      where: { userId_rapperId: { userId: input.userId, rapperId: input.rapperId } },
+      create: { userId: input.userId, rapperId: input.rapperId, ...ratings, fondness: 5 },
+      update: { ...ratings, fondness: 5 },
+      select: { id: true },
     });
-
-    expect(deps.createRating).not.toHaveBeenCalled();
-    expect(deps.updateRating).toHaveBeenCalledTimes(1);
-    expect(deps.updateRapperAggregate).toHaveBeenCalledTimes(1);
+    expect(tx.rating.upsert).toHaveBeenCalledBefore(tx.rating.aggregate);
+    expect(tx.rating.aggregate).toHaveBeenCalledWith(expect.objectContaining({
+      where: { rapperId: input.rapperId }, _count: { _all: true, fondness: true },
+      _avg: expect.objectContaining({ ph: true, fondness: true }),
+    }));
+    expect(result).toEqual({
+      ratingCount: 3, overallScore: 4.4, averageRatings: ratings, avgFondness: 4.3, fondnessCount: 2,
+    });
+    expect(tx.rapper.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: input.rapperId },
+      data: expect.objectContaining({ ratingCount: 3, avgPh: -1, avgFondness: 4.3, fondnessCount: 2 }),
+    }));
   });
 
-  it("aggregates fondness only from ratings that include fondness", () => {
-    expect(
-      buildFondnessAggregate([
-        { fondness: 5 },
-        { fondness: 3 },
-        { fondness: null },
-      ]),
-    ).toEqual({
-      fondnessCount: 2,
-      avgFondness: 4,
+  it("clears fondness and defaults omitted ph when re-rating", async () => {
+    tx.rating.aggregate.mockResolvedValue({
+      _avg: { ...ratings, ph: 0, fondness: null }, _count: { _all: 1, fondness: 0 },
     });
+    const result = await submitRapperRating({ ...input, ratings: { ...ratings, ph: undefined }, fondness: null });
+    expect(tx.rating.upsert.mock.calls[0][0].update).toEqual({ ...ratings, ph: 0, fondness: null });
+    expect(result).toMatchObject({ avgFondness: 0, fondnessCount: 0, ratingCount: 1 });
+  });
+
+  it("propagates a failed aggregate write out of the transaction", async () => {
+    tx.rapper.update.mockRejectedValueOnce(new Error("write failed"));
+    await expect(submitRapperRating(input)).rejects.toThrow("write failed");
   });
 });

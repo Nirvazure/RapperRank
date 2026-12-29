@@ -1,101 +1,70 @@
-import { UserKind } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { SESSION_COOKIE_NAME } from "@/lib/server/session-cookie";
-
-async function findAnonymousUserIdBySessionToken(sessionToken: string | null) {
-  if (!sessionToken) {
-    return null;
-  }
-
-  const session = await prisma.session.findUnique({
-    where: { token: sessionToken },
-    select: {
-      userId: true,
-      expiresAt: true,
-      user: {
-        select: {
-          kind: true,
-        },
-      },
-    },
-  });
-
-  if (!session || session.expiresAt.getTime() < Date.now()) {
-    return null;
-  }
-
-  if (session.user.kind !== UserKind.ANONYMOUS) {
-    return null;
-  }
-
-  return session.userId;
-}
+import { lockRappers, refreshRapperAggregate } from "@/features/ratings/rating.server";
 
 export async function mergeAnonymousIntoAuthenticated(
   authenticatedUserId: string,
   anonymousSessionToken: string | null,
 ) {
-  const anonymousUserId = await findAnonymousUserIdBySessionToken(anonymousSessionToken);
+  if (!anonymousSessionToken) return false;
 
-  if (!anonymousUserId || anonymousUserId === authenticatedUserId) {
-    return;
-  }
+  return prisma.$transaction(async (tx) => {
+    // Claim the guest inside the transaction. A second callback waiting on the
+    // same user finds no row after the first merge commits.
+    // Prisma stores expiresAt as a UTC timestamp without a zone. Align the clock before comparing.
+    const [guest] = await tx.$queryRaw<{ id: string }[]>`
+      SELECT u.id FROM "rapperank"."User" u
+      JOIN "rapperank"."Session" s ON s."userId" = u.id
+      WHERE s.token = ${anonymousSessionToken} AND s."expiresAt" >= (CURRENT_TIMESTAMP(3) AT TIME ZONE 'UTC')
+        AND u.kind = 'ANONYMOUS' AND u.id <> ${authenticatedUserId}
+      FOR UPDATE OF u
+    `;
+    if (!guest) return false;
 
-  await prisma.$transaction(async (tx) => {
-    const anonymousFavorites = await tx.favorite.findMany({
-      where: { userId: anonymousUserId },
+    const favorites = await tx.favorite.findMany({
+      where: { userId: guest.id },
+      // Acquire unique keys in the same order across simultaneous logins.
+      orderBy: { rapperId: "asc" },
+      select: { rapperId: true, createdAt: true },
+    });
+    if (favorites.length) {
+      await tx.favorite.createMany({
+        data: favorites.map((favorite) => ({ ...favorite, userId: authenticatedUserId })),
+        skipDuplicates: true,
+      });
+    }
+
+    const ratings = await tx.rating.findMany({
+      where: { userId: guest.id },
       select: { rapperId: true },
     });
+    const rapperIds = ratings.map(({ rapperId }) => rapperId);
+    await lockRappers(tx, rapperIds);
 
-    for (const favorite of anonymousFavorites) {
-      await tx.favorite.upsert({
-        where: {
-          userId_rapperId: {
-            userId: authenticatedUserId,
-            rapperId: favorite.rapperId,
-          },
-        },
-        create: {
-          userId: authenticatedUserId,
-          rapperId: favorite.rapperId,
-        },
-        update: {},
+    // Keep the account's vote on conflicts. Moving the other votes leaves their
+    // timestamps and the public aggregates unchanged.
+    const conflicts = rapperIds.length ? await tx.rating.findMany({
+      where: { userId: authenticatedUserId, rapperId: { in: rapperIds } },
+      select: { rapperId: true },
+    }) : [];
+
+    if (conflicts.length) {
+      await tx.rating.deleteMany({
+        where: { userId: guest.id, rapperId: { in: conflicts.map(({ rapperId }) => rapperId) } },
       });
     }
-
-    const anonymousRatings = await tx.rating.findMany({
-      where: { userId: anonymousUserId },
-    });
-
-    for (const rating of anonymousRatings) {
-      const existing = await tx.rating.findUnique({
-        where: {
-          userId_rapperId: {
-            userId: authenticatedUserId,
-            rapperId: rating.rapperId,
-          },
-        },
-      });
-
-      if (existing) {
-        continue;
-      }
-
-      await tx.rating.update({
-        where: { id: rating.id },
-        data: { userId: authenticatedUserId },
-      });
+    if (rapperIds.length > conflicts.length) {
+      await tx.$executeRaw`
+        UPDATE "rapperank"."Rating" SET "userId" = ${authenticatedUserId}
+        WHERE "userId" = ${guest.id}
+      `;
+    }
+    for (const { rapperId } of conflicts) {
+      await refreshRapperAggregate(tx, rapperId);
     }
 
-    await tx.favorite.deleteMany({ where: { userId: anonymousUserId } });
-    await tx.rating.deleteMany({ where: { userId: anonymousUserId } });
-    await tx.session.deleteMany({ where: { userId: anonymousUserId } });
-    await tx.user.delete({ where: { id: anonymousUserId } });
-  });
+    // The guest's sessions and original favorites cascade with the user.
+    await tx.user.delete({ where: { id: guest.id } });
+    return conflicts.length > 0;
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, timeout: 15000 });
 }
-
-export function getAnonymousSessionTokenFromCookieValue(cookieValue: string | undefined) {
-  return cookieValue?.trim() || null;
-}
-
-export { SESSION_COOKIE_NAME };

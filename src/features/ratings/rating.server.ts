@@ -1,188 +1,76 @@
-import type { FondnessAggregate, RatingDimension } from "@/features/ratings/rating.types";
-import {
-  createRating as createRatingRecord,
-  findRating as findRatingRecord,
-  listRatingsForRapper as listRatingsForRapperRecords,
-  updateRating as updateRatingRecord,
-} from "@/features/ratings/rating.repository";
-import { updateRapperAggregate } from "@/features/rappers/rapper.server";
+import { Prisma } from "@prisma/client";
+import { prisma } from "@/lib/prisma";
 import { calculateOverallScore, roundScore } from "@/features/ratings/rating.utils";
+import type { RatingSubmission } from "@/features/ratings/rating.types";
 
-type StoredRating = RatingDimension & {
-  userId: string;
-  rapperId: string;
-  fondness: number | null;
-};
+// Acquire rows in a consistent order for multi-artist merges. A separate statement
+// under READ COMMITTED lets the next query see the previous writer's committed vote.
+export async function lockRappers(tx: Prisma.TransactionClient, rapperIds: string[]) {
+  if (!rapperIds.length) return;
+  await tx.$queryRaw`
+    SELECT id FROM "rapperank"."Rapper"
+    WHERE id IN (${Prisma.join(rapperIds)}) ORDER BY id FOR NO KEY UPDATE
+  `;
+}
 
-export type RatingAggregate = {
-  ratingCount: number;
-  averageRatings: RatingDimension;
-  overallScore: number;
-  fondnessCount: number;
-  avgFondness: number;
-};
-
-export type RatingDeps = {
-  findRating: (input: { userId: string; rapperId: string }) => Promise<{ id: string } | null>;
-  createRating: (input: {
-    userId: string;
-    rapperId: string;
-    ratings: RatingDimension;
-    fondness: number | null;
-  }) => Promise<void>;
-  updateRating: (input: {
-    userId: string;
-    rapperId: string;
-    ratings: RatingDimension;
-    fondness: number | null;
-  }) => Promise<void>;
-  listRatingsForRapper: (rapperId: string) => Promise<StoredRating[]>;
-  updateRapperAggregate: (input: { rapperId: string; aggregate: RatingAggregate }) => Promise<void>;
-};
-
-export function buildRatingAggregate(ratings: StoredRating[]): RatingAggregate {
-  const fondnessAggregate = buildFondnessAggregate(ratings);
-
-  if (ratings.length === 0) {
-    return {
-      ratingCount: 0,
-      averageRatings: {
-        flow: 0,
-        lyrics: 0,
-        voice: 0,
-        technique: 0,
-        melody: 0,
-        stage: 0,
-        ph: 0,
-      },
-      overallScore: 0,
-      ...fondnessAggregate,
-    };
-  }
-
-  const totals = ratings.reduce(
-    (acc, item) => {
-      acc.flow += item.flow;
-      acc.lyrics += item.lyrics;
-      acc.voice += item.voice;
-      acc.technique += item.technique;
-      acc.melody += item.melody;
-      acc.stage += item.stage;
-      acc.ph += item.ph ?? 0;
-      return acc;
+// The caller holds the rapper row lock until this transaction commits.
+export async function refreshRapperAggregate(tx: Prisma.TransactionClient, rapperId: string) {
+  const { _avg, _count } = await tx.rating.aggregate({
+    where: { rapperId },
+    _avg: {
+      flow: true, lyrics: true, voice: true, technique: true,
+      melody: true, stage: true, ph: true, fondness: true,
     },
-    {
-      flow: 0,
-      lyrics: 0,
-      voice: 0,
-      technique: 0,
-      melody: 0,
-      stage: 0,
-      ph: 0,
-    },
-  );
+    _count: { _all: true, fondness: true },
+  });
 
-  const count = ratings.length;
-  const averageRatings: RatingDimension = {
-    flow: roundScore(totals.flow / count),
-    lyrics: roundScore(totals.lyrics / count),
-    voice: roundScore(totals.voice / count),
-    technique: roundScore(totals.technique / count),
-    melody: roundScore(totals.melody / count),
-    stage: roundScore(totals.stage / count),
-    ph: roundScore(totals.ph / count),
+  const averageRatings = {
+    flow: roundScore(Number(_avg.flow ?? 0)),
+    lyrics: roundScore(Number(_avg.lyrics ?? 0)),
+    voice: roundScore(Number(_avg.voice ?? 0)),
+    technique: roundScore(Number(_avg.technique ?? 0)),
+    melody: roundScore(Number(_avg.melody ?? 0)),
+    stage: roundScore(Number(_avg.stage ?? 0)),
+    ph: roundScore(Number(_avg.ph ?? 0)),
   };
-
-  return {
-    ratingCount: count,
-    averageRatings,
+  const summary = {
+    ratingCount: _count._all,
     overallScore: calculateOverallScore(averageRatings),
-    ...fondnessAggregate,
+    fondnessCount: _count.fondness,
+    avgFondness: roundScore(Number(_avg.fondness ?? 0)),
   };
-}
 
-export function buildFondnessAggregate(ratings: Pick<StoredRating, "fondness">[]): FondnessAggregate {
-  const withFondness = ratings.filter(
-    (item): item is { fondness: number } => item.fondness != null,
-  );
-
-  if (withFondness.length === 0) {
-    return {
-      fondnessCount: 0,
-      avgFondness: 0,
-    };
-  }
-
-  const total = withFondness.reduce((sum, item) => sum + item.fondness, 0);
-
-  return {
-    fondnessCount: withFondness.length,
-    avgFondness: roundScore(total / withFondness.length),
-  };
-}
-
-export async function upsertRapperRating(
-  deps: RatingDeps,
-  input: {
-    userId: string;
-    rapperId: string;
-    ratings: RatingDimension;
-    fondness: number | null;
-  },
-): Promise<RatingAggregate> {
-  const existing = await deps.findRating({
-    userId: input.userId,
-    rapperId: input.rapperId,
-  });
-
-  if (existing) {
-    await deps.updateRating(input);
-  } else {
-    await deps.createRating(input);
-  }
-
-  const ratings = await deps.listRatingsForRapper(input.rapperId);
-  const aggregate = buildRatingAggregate(ratings);
-  await deps.updateRapperAggregate({
-    rapperId: input.rapperId,
-    aggregate,
-  });
-
-  return aggregate;
-}
-
-export async function submitRapperRating(input: {
-  userId: string;
-  rapperId: string;
-  ratings: RatingDimension;
-  fondness: number | null;
-}) {
-  return upsertRapperRating(
-    {
-      findRating: findRatingRecord,
-      createRating: async (payload) => {
-        await createRatingRecord(payload);
-      },
-      updateRating: async (payload) => {
-        await updateRatingRecord(payload);
-      },
-      listRatingsForRapper: async (rapperId) => {
-        const rows = await listRatingsForRapperRecords(rapperId);
-        return rows.map((item) => ({
-          userId: item.userId,
-          rapperId: item.rapperId,
-          flow: Number(item.flow),
-          lyrics: Number(item.lyrics),
-          voice: Number(item.voice),
-          technique: Number(item.technique),
-          melody: Number(item.melody),
-          stage: Number(item.stage),
-          ph: Number(item.ph),
-          fondness: item.fondness == null ? null : Number(item.fondness),
-        }));
-      },
-      updateRapperAggregate,
+  await tx.rapper.update({
+    where: { id: rapperId },
+    data: {
+      ...summary,
+      avgFlow: averageRatings.flow,
+      avgLyrics: averageRatings.lyrics,
+      avgVoice: averageRatings.voice,
+      avgTechnique: averageRatings.technique,
+      avgMelody: averageRatings.melody,
+      avgStage: averageRatings.stage,
+      avgPh: averageRatings.ph,
     },
-    input,
-  );
+    select: { id: true },
+  });
+  return { ...summary, averageRatings };
+}
+
+export async function submitRapperRating({
+  userId, rapperId, ratings, fondness,
+}: RatingSubmission & { userId: string; rapperId: string }) {
+  return prisma.$transaction(async (tx) => {
+    // Keep the anonymous user alive while voting. Merges lock the user first too.
+    await tx.$queryRaw`SELECT id FROM "rapperank"."User" WHERE id = ${userId} FOR KEY SHARE`;
+    await lockRappers(tx, [rapperId]);
+    const values = { ...ratings, ph: ratings.ph ?? 0, fondness };
+    await tx.rating.upsert({
+      where: { userId_rapperId: { userId, rapperId } },
+      create: { userId, rapperId, ...values },
+      update: values,
+      select: { id: true },
+    });
+    return refreshRapperAggregate(tx, rapperId);
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 }

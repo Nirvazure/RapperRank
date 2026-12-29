@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FavoritesPageClient } from "@/components/favorites/FavoritesPageClient";
 import type { ViewerRatingListResponse } from "@/features/ratings/rating.types";
+import { buildTasteProfile } from "@/features/ratings/taste";
 
 const refreshMock = vi.fn();
 
@@ -131,6 +132,24 @@ describe("FavoritesPageClient", () => {
     vi.clearAllMocks();
   });
 
+  it("shows the complete profile independently of pagination and refreshes it after a score edit", () => {
+    const rows = ["a", "b", "c"].map((rapperId) => ({
+      rapperId, name: "Artist " + rapperId,
+      ratings: { flow: 5, lyrics: 4, voice: 3, technique: 3, melody: 3, stage: 3 },
+    }));
+    const props = {
+      favoriteRappers: [], ratingsPage: createRatingsPage(1, 3),
+      viewer: { displayName: "visitor", isAuthenticated: false },
+    };
+    const { rerender, unmount } = render(<FavoritesPageClient {...props} taste={buildTasteProfile(rows)} />);
+    expect(screen.getByText("口味初印象 · 律动 × 歌词")).toBeInTheDocument();
+    const revised = { ...rows[0], ratings: { ...rows[0].ratings, lyrics: 5, flow: 1 } };
+    rerender(<FavoritesPageClient {...props} taste={buildTasteProfile([revised, ...rows])} />);
+    expect(screen.getByText("口味初印象 · 歌词 × 律动")).toBeInTheDocument();
+    expect(screen.getByText("已评 3 位歌手")).toBeInTheDocument();
+    unmount();
+  });
+
   it("returns to page one after editing from a later page", async () => {
     const user = userEvent.setup();
     const fetchMock = vi
@@ -153,6 +172,7 @@ describe("FavoritesPageClient", () => {
 
     render(
       <FavoritesPageClient
+        taste={{ count: 0, dimensions: [] }}
         favoriteRappers={[]}
         ratingsPage={createRatingsPage(1, 11)}
         viewer={{

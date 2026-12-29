@@ -3,11 +3,10 @@ import { getAnonymousViewer } from "@/lib/server/auth-anonymous";
 import { getAuthUser } from "@/lib/server/auth";
 import { getLocalMockViewer, isLocalMockViewerEnabled } from "@/features/dev/local-mock.server";
 import { ensureAuthenticatedUser } from "@/features/user/user.repository";
-import {
-  getAnonymousSessionTokenFromCookieValue,
-  mergeAnonymousIntoAuthenticated,
-  SESSION_COOKIE_NAME,
-} from "@/features/user/user.merge";
+import { after } from "next/server";
+import { mergeAnonymousIntoAuthenticated } from "@/features/user/user.merge";
+import { SESSION_COOKIE_NAME } from "@/lib/server/session-cookie";
+import { revalidateRapperPublicCache } from "@/features/rappers/rapper.cache";
 import { prisma } from "@/lib/prisma";
 import { isSessionExpired } from "@/lib/server/session";
 
@@ -17,6 +16,7 @@ export type Viewer = {
   avatarUrl?: string;
   isAuthenticated: boolean;
   sessionToken?: string;
+  newSessionExpiresAt?: Date;
 };
 
 export type PageViewer = {
@@ -27,6 +27,14 @@ export type PageViewer = {
   sessionToken?: string;
 };
 
+async function retryGuestMigration(userId: string) {
+  const token = (await cookies()).get(SESSION_COOKIE_NAME)?.value.trim();
+  if (token && await mergeAnonymousIntoAuthenticated(userId, token)) {
+    // Server Components cannot invalidate tags while rendering.
+    after(() => revalidateRapperPublicCache());
+  }
+}
+
 export async function resolvePageViewer(): Promise<PageViewer> {
   if (isLocalMockViewerEnabled()) {
     return getLocalMockViewer();
@@ -35,13 +43,8 @@ export async function resolvePageViewer(): Promise<PageViewer> {
   const authUser = await getAuthUser();
 
   if (authUser) {
-    const cookieStore = await cookies();
-    const anonymousSessionToken = getAnonymousSessionTokenFromCookieValue(
-      cookieStore.get(SESSION_COOKIE_NAME)?.value,
-    );
-
     const user = await ensureAuthenticatedUser(authUser);
-    await mergeAnonymousIntoAuthenticated(user.id, anonymousSessionToken);
+    await retryGuestMigration(user.id);
 
     return {
       userId: user.id,
@@ -93,13 +96,8 @@ export async function getViewer(): Promise<Viewer> {
   const authUser = await getAuthUser();
 
   if (authUser) {
-    const cookieStore = await cookies();
-    const anonymousSessionToken = getAnonymousSessionTokenFromCookieValue(
-      cookieStore.get(SESSION_COOKIE_NAME)?.value,
-    );
-
     const user = await ensureAuthenticatedUser(authUser);
-    await mergeAnonymousIntoAuthenticated(user.id, anonymousSessionToken);
+    await retryGuestMigration(user.id);
 
     return {
       userId: user.id,
@@ -116,5 +114,6 @@ export async function getViewer(): Promise<Viewer> {
     displayName: "",
     isAuthenticated: false,
     sessionToken: anonymous.sessionToken,
+    newSessionExpiresAt: anonymous.newSessionExpiresAt,
   };
 }

@@ -2,11 +2,15 @@
 
 import { startTransition, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import gsap from "gsap";
 import { Shuffle } from "lucide-react";
 import { useRapperPlayer } from "@/contexts/RapperPlayerContext";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { RatingDialog } from "@/components/ratings/RatingDialog";
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { TasteCard } from "@/components/profile/TasteCard";
+import { TASTE_THRESHOLD, type TasteProfile } from "@/features/ratings/taste";
 import { Button } from "@/components/ui/button";
 import { RapperMediaPanel } from "@/components/rapper/RapperMediaPanel";
 import { RapperRadarChartLazy } from "@/components/rapper/RapperRadarChartLazy";
@@ -20,17 +24,20 @@ export function AppShell({
   isFavorite,
   myRating,
   viewer,
+  taste,
 }: {
   rapper: Rapper;
   isFavorite: boolean;
   myRating: UserRating | null;
   viewer: ViewerPresentation;
+  taste: TasteProfile;
 }) {
   const shellRef = useRef<HTMLElement>(null);
   const router = useRouter();
   const { playRapperTrack, stopPlayback } = useRapperPlayer();
   const [pendingFavorite, setPendingFavorite] = useState(isFavorite);
   const [pendingRating, setPendingRating] = useState<UserRating | null>(myRating);
+  const [tasteOpen, setTasteOpen] = useState(false);
 
   useEffect(() => {
     if (!rapper.backgroundAudioUrl) {
@@ -100,23 +107,9 @@ export function AppShell({
 
     startTransition(() => {
       router.refresh();
+      // Reveal the updated server profile together with the refreshed page.
+      if (!pendingRating && taste.count < TASTE_THRESHOLD) setTasteOpen(true);
     });
-  }
-
-  async function openRandomRapper() {
-    const response = await fetch("/api/rappers");
-    if (!response.ok) {
-      return;
-    }
-
-    const rappers = (await response.json()) as Rapper[];
-    const candidates = rappers.filter((item) => item.id !== rapper.id);
-    const pool = candidates.length > 0 ? candidates : [rapper];
-    const next = pool[Math.floor(Math.random() * pool.length)];
-    if (!next?.id) {
-      return;
-    }
-    router.push(`/rank/${next.id}`);
   }
 
   useLayoutEffect(() => {
@@ -173,14 +166,13 @@ export function AppShell({
               onToggleFavorite={toggleFavorite}
               actionSlot={
                 <Button
-                  type="button"
+                  asChild
                   variant="outline"
-                  aria-label="换一个"
                   className="h-11 border-white/20 bg-black/35 px-3 text-sm font-black text-white backdrop-blur hover:bg-white/15 hover:text-white sm:h-10 sm:text-xs"
-                  onClick={openRandomRapper}
                 >
-                  <Shuffle className="size-4" />
-                  换一个
+                  <Link href={"/?from=" + encodeURIComponent(rapper.id)} prefetch={false}>
+                    <Shuffle className="size-4" /> 换一个
+                  </Link>
                 </Button>
               }
             />
@@ -189,13 +181,26 @@ export function AppShell({
             <RapperRadarChartLazy
               rapper={rapper}
               actionSlot={
-                <RatingDialog
-                  rapper={rapper}
-                  value={pendingRating?.ratings}
-                  fondness={pendingRating?.fondness}
-                  triggerLabel="评分"
-                  onSubmit={submitRating}
-                />
+                <div className="flex flex-wrap gap-2">
+                  <Dialog open={tasteOpen} onOpenChange={setTasteOpen}>
+                    <DialogTrigger asChild>
+                      <Button variant="outline" className="min-h-11 border-white/20 bg-transparent px-3 text-xs">
+                        {taste.count < TASTE_THRESHOLD ? `口味 ${taste.count}/${TASTE_THRESHOLD}` : "我的口味"}
+                      </Button>
+                    </DialogTrigger>
+                    <DialogContent aria-describedby={undefined} className="max-h-[88dvh] overflow-y-auto border-none bg-zinc-950 p-0 text-white sm:max-w-md">
+                      <DialogTitle className="sr-only">我的口味</DialogTitle>
+                      <TasteCard profile={taste} currentId={rapper.id} />
+                    </DialogContent>
+                  </Dialog>
+                  <RatingDialog
+                    rapper={rapper}
+                    value={pendingRating?.ratings}
+                    fondness={pendingRating?.fondness}
+                    triggerLabel={pendingRating ? "改分" : "评分"}
+                    onSubmit={submitRating}
+                  />
+                </div>
               }
             />
           </div>

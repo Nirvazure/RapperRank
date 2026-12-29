@@ -7,6 +7,8 @@ import gsap from "gsap";
 import { HeartOff } from "lucide-react";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { EditableRatingsList } from "@/components/profile/EditableRatingsList";
+import { TasteCard } from "@/components/profile/TasteCard";
+import type { TasteProfile } from "@/features/ratings/taste";
 import { RapperImage } from "@/components/rapper/RapperImage";
 import { Button } from "@/components/ui/button";
 import { resolveRapperMedia } from "@/features/rappers/rapper.media";
@@ -19,10 +21,12 @@ export function FavoritesPageClient({
   favoriteRappers,
   ratingsPage,
   viewer,
+  taste,
 }: {
   favoriteRappers: Rapper[];
   ratingsPage: ViewerRatingListResponse;
   viewer: ViewerPresentation;
+  taste: TasteProfile;
 }) {
   const pageRef = useRef<HTMLElement>(null);
   const requestIdRef = useRef(0);
@@ -157,9 +161,9 @@ export function FavoritesPageClient({
     >
       <div className="mx-auto flex max-w-[1600px] flex-col gap-5">
         <PageHeader
-          eyebrow="local profile"
-          title="Personal Center"
-          description="Review your saved rappers and recent scores in one place."
+          eyebrow="personal center"
+          title="个人中心"
+          description="查看你的口味、收藏与评分记录。"
           user={{
             ...viewer,
             avatarRapper,
@@ -168,6 +172,7 @@ export function FavoritesPageClient({
 
         <div className="grid gap-5 xl:grid-cols-[minmax(0,7fr)_minmax(0,3fr)] xl:items-start">
           <div className="grid gap-4">
+            <TasteCard profile={taste} />
             <section className="grid grid-cols-2 gap-2">
               <div className="rounded-lg border border-white/10 bg-white/[0.06] px-4 py-3 text-right">
                 <p className="font-mono text-3xl font-black text-lime-200">
