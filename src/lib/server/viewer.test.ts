@@ -23,8 +23,6 @@ vi.mock("@/features/dev/local-mock.server", () => ({
 
 vi.mock("@/features/user/user.merge", () => ({
   mergeAnonymousIntoAuthenticated: vi.fn(),
-  getAnonymousSessionTokenFromCookieValue: vi.fn(),
-  SESSION_COOKIE_NAME: "rapperank-session",
 }));
 
 vi.mock("next/headers", () => ({
@@ -42,6 +40,7 @@ vi.mock("@/lib/prisma", () => ({
   },
 }));
 
+import { mergeAnonymousIntoAuthenticated } from "@/features/user/user.merge";
 import { getAuthUser } from "@/lib/server/auth";
 import { isLocalMockViewerEnabled } from "@/features/dev/local-mock.server";
 import { getAnonymousViewer } from "@/lib/server/auth-anonymous";
@@ -80,6 +79,22 @@ describe("getViewer", () => {
       avatarUrl: "https://example.com/avatar.png",
       isAuthenticated: true,
     });
+  });
+
+  it("retries migration from the retained cookie after a failed callback transaction", async () => {
+    vi.mocked(getAuthUser).mockResolvedValue({ id: "github" } as never);
+    vi.mocked(ensureAuthenticatedUser).mockResolvedValue({
+      id: "db-user-1", displayName: "Test", avatarUrl: null, authUserId: "github",
+    });
+    vi.mocked(cookies).mockResolvedValueOnce({
+      get: () => ({ value: "guest-token" }),
+    } as never);
+    vi.mocked(mergeAnonymousIntoAuthenticated).mockResolvedValueOnce(false);
+
+    const viewer = await resolvePageViewer();
+
+    expect(viewer.userId).toBe("db-user-1");
+    expect(mergeAnonymousIntoAuthenticated).toHaveBeenCalledWith("db-user-1", "guest-token");
   });
 
   it("falls back to anonymous viewer when not authenticated", async () => {

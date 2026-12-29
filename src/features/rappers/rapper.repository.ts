@@ -26,35 +26,3 @@ export async function findRapperById(id: string) {
     where: { id },
   });
 }
-
-export async function updateRapperAggregate(input: {
-  rapperId: string;
-  ratingCount: number;
-  avgFlow: number;
-  avgLyrics: number;
-  avgVoice: number;
-  avgTechnique: number;
-  avgMelody: number;
-  avgStage: number;
-  avgPh: number;
-  overallScore: number;
-  avgFondness: number;
-  fondnessCount: number;
-}) {
-  return prisma.rapper.update({
-    where: { id: input.rapperId },
-    data: {
-      ratingCount: input.ratingCount,
-      avgFlow: input.avgFlow,
-      avgLyrics: input.avgLyrics,
-      avgVoice: input.avgVoice,
-      avgTechnique: input.avgTechnique,
-      avgMelody: input.avgMelody,
-      avgStage: input.avgStage,
-      avgPh: input.avgPh,
-      overallScore: input.overallScore,
-      avgFondness: input.avgFondness,
-      fondnessCount: input.fondnessCount,
-    },
-  });
-}

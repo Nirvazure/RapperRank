@@ -1,4 +1,4 @@
-import { unstable_cache } from "next/cache";
+import { revalidateTag, unstable_cache } from "next/cache";
 import {
   listAllRappers,
   listTopRappers,
@@ -22,8 +22,13 @@ export function getCachedTopRappers(limit: number) {
   )();
 }
 
-export async function revalidateRapperPublicCache(topLimit = 10) {
-  const { revalidateTag } = await import("next/cache");
-  revalidateTag("rappers:all", "max");
-  revalidateTag(`rappers:top:${topLimit}`, "max");
+export function revalidateRapperPublicCache(topLimit = 10) {
+  for (const tag of ["rappers:all", `rappers:top:${topLimit}`]) {
+    try {
+      revalidateTag(tag, { expire: 0 });
+    } catch {
+      // The write has committed. Let this entry expire normally and try the next tag.
+      console.error(`Cache invalidation failed for ${tag}. Falling back to timed revalidation.`);
+    }
+  }
 }

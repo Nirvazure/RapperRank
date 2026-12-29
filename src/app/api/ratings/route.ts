@@ -37,7 +37,7 @@ export async function POST(request: Request) {
     fondness: parsed.data.fondness ?? null,
   });
 
-  await revalidateRapperPublicCache();
+  revalidateRapperPublicCache();
 
   return ok(aggregate);
 }
